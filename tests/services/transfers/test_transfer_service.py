@@ -358,7 +358,6 @@ def test_transfer_rolls_back_when_commit_fails(app: Flask, user: User, monkeypat
         checking_id = checking.id
         savings_id = savings.id
 
-        # Your exercise starts here.
         # Simulate a failure whenever commit() is called.
         def failing_commit() -> None:
             raise RuntimeError("Simulated commit failure")
@@ -396,6 +395,39 @@ def test_transfer_rolls_back_when_commit_fails(app: Flask, user: User, monkeypat
         ).all()
 
         assert len(transfers) == 0
+
+        # Try "transfer_money()" but this time it will be succeeded.
+        transfer_money(
+            user_id=user.id,
+            from_account_id=checking.id,
+            to_account_id=savings_id,
+            amount=Decimal("500.00"),
+        )
+
+        db.session.expire_all()
+
+        saved_checking = db.session.get(Account, checking_id)
+        saved_savings = db.session.get(Account, savings_id)
+
+        assert saved_checking.balance == Decimal("4500.00") # Checking is 5,000 - 500 = 4,500
+        assert saved_savings.balance == Decimal("2500.00")  # Saving is   2,000 + 500 = 2,500
+
+        # There should be one successful transfer
+        transfers = db.session.scalars(
+            select(Transfer)
+            .where(
+                Transfer.user_id == user.id
+            )
+        ).all()
+
+        assert len(transfers) == 1
+
+        saved_transfer = transfers[0]
+        assert saved_transfer.from_account_id == checking.id
+        assert saved_transfer.to_account_id == savings_id
+        assert saved_transfer.amount == Decimal("500.00")
+        assert saved_transfer.currency == "TRY"
+
 
 
 
