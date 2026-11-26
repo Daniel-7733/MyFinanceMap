@@ -41,6 +41,17 @@ def transfer_money(user_id: int, from_account_id: int,
     if not is_same_currency(from_account, to_account):
         raise ValueError("Currencies are different.")
 
+
+    # TODO ----------------------
+    # existing_transfer = find_transfer_by_key(user_id, idempotency_key)
+    #
+    # if existing_transfer is not None:
+    # Compare its details with the request.
+    # If they match, return the original.
+    # If they differ, reject the request.
+    # ---------------------------
+
+
     # Step 6: Execute the transfer atomically.
     try:
         # Update both Account balances.
@@ -108,5 +119,11 @@ def get_owned_account(user_id: int, account_id: int) -> Account | None:
         )
     )
 
+
+
 def is_same_currency(from_account: Account, to_account: Account) -> bool:
     return from_account.currency == to_account.currency
+
+
+def find_transfer_by_key(user_id: int, idempotency_key: str):
+    pass
