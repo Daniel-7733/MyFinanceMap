@@ -73,3 +73,7 @@ with sqlite3.connect(str(backup_path)) as connection:
             print(f"⚠️ Could not delete the corrupted file: {e}")
 """
 
+"""
+python -c "import sqlite3; from pathlib import Path; p = Path('instance/myfinancemap.db').resolve(); c = sqlite3.connect(p.as_uri() + '?mode=ro', uri=True); print('Transfer records:', c.execute('SELECT COUNT(*) FROM transfers').fetchone()[0]); c.close()"
+"""
+

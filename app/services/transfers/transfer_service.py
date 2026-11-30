@@ -6,8 +6,8 @@ from app.services.accounts.account_service import (
 )
 
 
-def transfer_money(user_id: int, from_account_id: int,
-                   to_account_id: int, amount: Decimal, reason: str | None = None) -> Transfer:
+def transfer_money(user_id: int, from_account_id: int, to_account_id: int,
+                   amount: Decimal, idempotency_key: str, reason: str | None = None) -> Transfer:
     # Step 1: Validate identifiers.
     if not integer_validator(user_id):
         raise ValueError("Invalid user ID")
@@ -112,6 +112,19 @@ def get_owned_account(user_id: int, account_id: int) -> Account | None:
 
 def is_same_currency(from_account: Account, to_account: Account) -> bool:
     return from_account.currency == to_account.currency
+
+
+
+def is_valid_idempotency_key(key: object) -> bool:
+    """
+    Key should be string and shouldn't be empty or longer than 64 characters.
+
+    :param key: accept string argument as input.
+    :return: True if key is string and it is 64 character long otherwise False.
+    """
+    if not isinstance(key, str):
+        return False
+    return bool(key.strip()) and len(key.strip()) <= 64
 
 
 

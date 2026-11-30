@@ -206,13 +206,9 @@ class Transfer(db.Model):
     __tablename__ = "transfers"
 
     id: Mapped[int] = mapped_column(primary_key=True)
-
-    # TODO: Add an idempotency key. Generate it before the first request
-    # and reuse it when retrying the same intended transfer.
     # generate_random_string() returns 64 hex characters by default.
-    # idempotency_key: Mapped[str] = mapped_column(String(64), nullable=False)
-    #                 => This function generate this key for idempotency_key. EX: key = generate_random_string()
-
+    #      |--> This function generate this key for idempotency_key. EX: key = generate_random_string()
+    idempotency_key: Mapped[str] = mapped_column(String(64), nullable=False)
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), nullable=False)
     from_account_id: Mapped[int] = mapped_column(ForeignKey("accounts.id"), nullable=False) # Account money leaves: Source Account
     to_account_id: Mapped[int] = mapped_column(ForeignKey("accounts.id"), nullable=False)   # Account money enters: Destination Account
@@ -235,6 +231,11 @@ class Transfer(db.Model):
         CheckConstraint(
             "from_account_id != to_account_id",
             name="ck_transfers_different_accounts",
+        ),
+        UniqueConstraint(
+            "user_id",
+            "idempotency_key",
+            name="uq_transfers_user_idempotency_key",
         ),
     )
 
