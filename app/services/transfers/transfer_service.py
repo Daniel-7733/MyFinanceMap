@@ -8,7 +8,7 @@ from app.services.accounts.account_service import (
 
 def transfer_money(user_id: int, from_account_id: int, to_account_id: int,
                    amount: Decimal, idempotency_key: str, reason: str | None = None) -> Transfer:
-    # Step 1: Validate identifiers.
+    # Step 1: Validate identifiers & idempotency key.
     if not integer_validator(user_id):
         raise ValueError("Invalid user ID")
 
@@ -17,6 +17,9 @@ def transfer_money(user_id: int, from_account_id: int, to_account_id: int,
 
     if not integer_validator(to_account_id):
         raise ValueError("Invalid to account ID")
+
+    if not is_valid_idempotency_key(idempotency_key):
+        raise ValueError("Invalid idempotency key")
 
     # Step 2: Validate transfer amount.
     if not decimal_validator(amount) or amount <= 0:
@@ -79,6 +82,7 @@ def transfer_money(user_id: int, from_account_id: int, to_account_id: int,
         # Create the historical transfer record.
         transfer = Transfer(
             user_id=user_id,
+            idempotency_key=idempotency_key,
             from_account_id=from_account.id,
             to_account_id=to_account.id,
             amount=amount,
@@ -118,13 +122,24 @@ def is_same_currency(from_account: Account, to_account: Account) -> bool:
 def is_valid_idempotency_key(key: object) -> bool:
     """
     Key should be string and shouldn't be empty or longer than 64 characters.
+    In addition, it shouldn't have any whitespace anywhere. Example:
 
-    :param key: accept string argument as input.
-    :return: True if key is string and it is 64 character long otherwise False.
+    >>> Key        |    Result    |    Why
+    >>> "ABC"      |    True      |    Nonempty, short enough, no surrounding spaces
+    >>> "A" * 64   |    True      |	   Right length
+    >>> ""         |    False     |	   Empty
+    >>> " ABC "	   |    False     |	   Surrounding spaces
+    >>> " "		   |    False     |	   Surrounding whitespace
+    >>> "A" * 65   |    False     |	   Too long
+    >>> "AB C"     |    False     |	   Space inside the string
+    >>> None       |    False     |	   There is None
+
+    :param key: accept string or any type argument as input.
+    :return: True if key is string, it is 1 to 64 character long otherwise False.
     """
     if not isinstance(key, str):
         return False
-    return bool(key.strip()) and len(key.strip()) <= 64
+    return bool(key) and len(key) <= 64 and not any(char.isspace() for char in key)
 
 
 

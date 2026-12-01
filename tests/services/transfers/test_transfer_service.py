@@ -6,7 +6,7 @@ from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session
 from app.models import User, Account, Transfer, Transaction, db
 from app.services.accounts.account_service import create_account
-from app.services.transfers.transfer_service import transfer_money
+from app.services.transfers.transfer_service import transfer_money, is_valid_idempotency_key
 from threading import Thread, Barrier, local
 
 
@@ -39,6 +39,7 @@ def test_successful_transfer_between_accounts(app: Flask, user: User) -> None:
             to_account_id=savings_id,
             amount=Decimal("3000.00"),
             reason="Saving Money",
+            idempotency_key="transfer-test-1",
         )
 
         # Step 3: Expire cached ORM state.
@@ -74,6 +75,7 @@ def test_successful_transfer_between_accounts(app: Flask, user: User) -> None:
         assert saved_transfer.amount == Decimal("3000.00")
         assert saved_transfer.currency == "TRY"
         assert saved_transfer.reason == "Saving Money"
+        assert saved_transfer.idempotency_key == "transfer-test-1"
 
         # Step 7: Transfers must not create income/expense records.
         transactions = db.session.scalars(
@@ -108,7 +110,8 @@ def test_transfer_rejects_insufficient_funds(app: Flask, user: User) -> None:
                 user.id,
                 checking.id,
                 savings.id,
-                Decimal("1500.00")
+                Decimal("1500.00"),
+                idempotency_key = "transfer-test-1",
             )
         # 3. Reload both Accounts from the database.
         db.session.expire_all()
@@ -147,7 +150,8 @@ def test_invalid_currency(app: Flask, user: User) -> None:
                 user.id,
                 checking.id,
                 savings.id,
-                Decimal("1000.00")
+                Decimal("1000.00"),
+                idempotency_key = "transfer-test-1",
             )
 
         db.session.expire_all()
@@ -204,6 +208,7 @@ def test_transfer_rejects_account_owned_by_another_user(app: Flask, user: User) 
                 checking.id,
                 savings.id,
                 Decimal("1000.00"),
+                idempotency_key="transfer-test-1",
             )
 
         # Reload Account balances.
@@ -237,6 +242,7 @@ def test_transfer_rejects_same_account(app: Flask, user: User) -> None:
                 from_account_id=checking.id,
                 to_account_id=checking.id,
                 amount=Decimal("500.00"),
+                idempotency_key="transfer-test-1",
             )
 
         db.session.expire_all()
@@ -276,6 +282,7 @@ def test_beyond_maximum_limit_account_balance(app: Flask, user: User) -> None:
                 from_account_id=checking.id,
                 to_account_id=savings.id,
                 amount=Decimal("2000.00"),
+                idempotency_key="transfer-test-1",
             )
 
         db.session.expire_all()
@@ -313,6 +320,7 @@ def test_transfer_allows_exact_maximum_destination_balance(app: Flask, user: Use
             from_account_id=checking.id,
             to_account_id=savings.id,
             amount=Decimal("999.99"),
+            idempotency_key="transfer-test-1",
         )
 
         db.session.expire_all()
@@ -373,6 +381,7 @@ def test_transfer_rolls_back_when_commit_fails(app: Flask, user: User, monkeypat
                     from_account_id=checking_id,
                     to_account_id=savings_id,
                     amount=Decimal("500.00"),
+                    idempotency_key="transfer-test-1",
                 )
 
         # Reload the persisted Account state.
@@ -402,6 +411,7 @@ def test_transfer_rolls_back_when_commit_fails(app: Flask, user: User, monkeypat
             from_account_id=checking.id,
             to_account_id=savings_id,
             amount=Decimal("500.00"),
+            idempotency_key="transfer-test-2",
         )
 
         db.session.expire_all()
@@ -464,6 +474,7 @@ def test_transfer_rolls_back_on_database_constraint_failure(app: Flask, user: Us
                     from_account_id=checking_id,
                     to_account_id=savings_id,
                     amount=Decimal("1000.00"),
+                    idempotency_key="transfer-test-1",
                 )
         finally:
             # Always remove the listener, even if the test fails.
@@ -513,6 +524,7 @@ def test_transfer_rolls_back_when_destination_exceeds_limit(app: Flask, user: Us
                 from_account_id=checking.id,
                 to_account_id=savings.id,
                 amount=Decimal("1000.00"),
+                idempotency_key="transfer-test-1",
             )
 
         db.session.expire_all()
@@ -553,6 +565,7 @@ def test_two_transfers_cannot_overspend_same_source(app: Flask, user: User) -> N
             from_account_id=checking.id,
             to_account_id=savings.id,
             amount=Decimal("4000.00"),
+            idempotency_key="transfer-test-1",
         )
 
 
@@ -562,6 +575,7 @@ def test_two_transfers_cannot_overspend_same_source(app: Flask, user: User) -> N
                 from_account_id=checking.id,
                 to_account_id=savings.id,
                 amount=Decimal("3000.00"),
+                idempotency_key="transfer-test-2",
             )
 
         db.session.expire_all()
@@ -739,6 +753,7 @@ def test_concurrent_transfers_cannot_overspend(concurrent_app: Flask) -> None:
                     from_account_id=checking_id,
                     to_account_id=savings_id,
                     amount=amount,
+                    idempotency_key=f"transfer-{name}",
                 )
 
                 # Record success only after transfer_money returns.
@@ -1018,6 +1033,7 @@ def test_competing_transfers_after_both_read_same_balance(concurrent_app: Flask)
                     from_account_id=checking_id,
                     to_account_id=savings_id,
                     amount=amount,
+                    idempotency_key=f"transfer-{name}",
                 )
                 results[name] = amount
 
@@ -1334,5 +1350,23 @@ def test_database_rejects_account_with_missing_user(app: Flask) -> None:
 
         assert len(accounts) == 0
 
+
+
+@pytest.mark.parametrize(
+    "key, expected",
+    [
+        ("ABS", True),
+        ("A" * 64, True),
+        ("", False),
+        ("A" * 65, False),
+        (" ABC", False),
+        ("ABC ", False),
+        ("AB C", False),
+        (None, False),
+    ]
+)
+def test_is_valid_idempotency_key(key: object, expected: bool) -> None:
+    result = is_valid_idempotency_key(key)
+    assert result == expected
 
 
