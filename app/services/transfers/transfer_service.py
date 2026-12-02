@@ -21,6 +21,20 @@ def transfer_money(user_id: int, from_account_id: int, to_account_id: int,
     if not is_valid_idempotency_key(idempotency_key):
         raise ValueError("Invalid idempotency key")
 
+    existing_transfer = find_transfer_by_key(user_id, idempotency_key)
+    normalized_reason = reason.strip() if reason is not None else None
+
+    if existing_transfer is not None:
+        if existing_transfer.from_account_id != from_account_id:
+            raise ValueError("Idempotency key conflicts with the existing transfer.")
+        if existing_transfer.to_account_id != to_account_id:
+            raise ValueError("Idempotency key conflicts with the existing transfer.")
+        if existing_transfer.amount != amount:
+            raise ValueError("Idempotency key conflicts with the existing transfer.")
+        if existing_transfer.reason != normalized_reason:
+            raise ValueError("Idempotency key conflicts with the existing transfer.")
+        return existing_transfer
+
     # Step 2: Validate transfer amount.
     if not decimal_validator(amount) or amount <= 0:
         raise ValueError("Invalid transfer amount")
@@ -87,7 +101,7 @@ def transfer_money(user_id: int, from_account_id: int, to_account_id: int,
             to_account_id=to_account.id,
             amount=amount,
             currency=from_account.currency,
-            reason=reason.strip() if reason is not None else None,
+            reason=normalized_reason,
         )
 
         db.session.add(transfer)

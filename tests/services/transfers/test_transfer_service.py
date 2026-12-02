@@ -1370,3 +1370,82 @@ def test_is_valid_idempotency_key(key: object, expected: bool) -> None:
     assert result == expected
 
 
+
+def test_retry_with_same_key_returns_original_transfer(app: Flask, user: User) -> None:
+    with app.app_context():
+        checking = create_account(
+            account_type="checking",
+            currency="TRY",
+            opening_balance=Decimal("5000.00"),
+            user_id=user.id,
+        )
+
+        savings = create_account(
+            user_id=user.id,
+            account_type="savings",
+            currency="TRY",
+            opening_balance=Decimal("2000.00"),
+        )
+
+        checking_id = checking.id
+        savings_id = savings.id
+        key: str = "retry-test-1"
+
+        first_transfer = transfer_money(
+            user_id=user.id,
+            from_account_id=checking_id,
+            to_account_id=savings_id,
+            amount=Decimal("500.00"),
+            idempotency_key=key,
+            reason="First transfer.",
+        )
+
+        db.session.expire_all()
+
+        retry_transfer = transfer_money(
+            user_id=user.id,
+            from_account_id=checking_id,
+            to_account_id=savings_id,
+            amount=Decimal("500.00"),
+            idempotency_key=key,
+            reason="First transfer.",
+        )
+        db.session.expire_all()
+
+        assert first_transfer.id is not None
+        assert first_transfer.id == retry_transfer.id
+
+        saved_checking = db.session.get(Account, checking_id)
+        saved_savings = db.session.get(Account, savings_id)
+
+        assert saved_checking is not None
+        assert saved_savings is not None
+
+        # Step 4: Verify balances.
+        assert saved_checking.balance == Decimal("4500.00")
+        assert saved_savings.balance == Decimal("2500.00")
+        assert saved_checking.balance + saved_savings.balance == Decimal("7000.00")
+
+        transfers = db.session.scalars(
+            select(Transfer).where(Transfer.user_id == user.id)
+        ).all()
+
+        assert len(transfers) == 1
+
+        saved_transfer = transfers[0]
+
+        assert saved_transfer.from_account_id == checking_id
+        assert saved_transfer.to_account_id == savings_id
+        assert saved_transfer.amount == Decimal("500.00")
+        assert saved_transfer.currency == "TRY"
+        assert saved_transfer.reason == "First transfer."
+        assert saved_transfer.idempotency_key == key
+
+        transactions = db.session.scalars(
+            select(Transaction).where(Transaction.user_id == user.id)
+        ).all()
+
+        assert len(transactions) == 0
+
+
+
