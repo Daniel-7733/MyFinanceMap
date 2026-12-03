@@ -1427,7 +1427,8 @@ def test_retry_with_same_key_returns_original_transfer(app: Flask, user: User) -
         assert saved_checking.balance + saved_savings.balance == Decimal("7000.00")
 
         transfers = db.session.scalars(
-            select(Transfer).where(Transfer.user_id == user.id)
+            select(Transfer)
+            .where(Transfer.user_id == user.id)
         ).all()
 
         assert len(transfers) == 1
@@ -1447,5 +1448,188 @@ def test_retry_with_same_key_returns_original_transfer(app: Flask, user: User) -
 
         assert len(transactions) == 0
 
+
+
+def test_same_key_with_different_amount_is_rejected(app: Flask, user: User) -> None:
+    with app.app_context():
+        checking = create_account(
+            account_type="checking",
+            currency="TRY",
+            opening_balance=Decimal("5000.00"),
+            user_id=user.id,
+        )
+
+        savings = create_account(
+            user_id=user.id,
+            account_type="savings",
+            currency="TRY",
+            opening_balance=Decimal("2000.00"),
+        )
+
+        checking_id = checking.id
+        savings_id = savings.id
+        key: str = "same-key"
+
+        first_transfer = transfer_money(
+            user_id=user.id,
+            from_account_id=checking_id,
+            to_account_id=savings_id,
+            amount=Decimal("500.00"),
+            idempotency_key=key,
+            reason="first-different-amount-transfer.",
+        )
+
+        db.session.expire_all()
+
+        with pytest.raises(ValueError, match="Idempotency key conflicts with the existing transfer"):
+            transfer_money(
+                user_id=user.id,
+                from_account_id=checking_id,
+                to_account_id=savings_id,
+                amount=Decimal("900.00"),
+                idempotency_key=key,
+                reason="first-different-amount-transfer.",
+            )
+
+        db.session.expire_all()
+        saved_checking = db.session.get(Account, checking_id)
+        saved_saving = db.session.get(Account, savings_id)
+
+        assert first_transfer.id is not None
+        assert saved_checking is not None
+        assert saved_saving is not None
+
+        assert saved_checking.balance == Decimal("4500.00")
+        assert saved_saving.balance == Decimal("2500.00")
+        assert saved_checking.balance + saved_saving.balance == Decimal("7000.00")
+
+
+        transfers = db.session.scalars(
+            select(Transfer)
+            .where(Transfer.user_id == user.id)
+        ).all()
+
+        assert len(transfers) == 1
+        transfer = transfers[0]
+
+        assert transfer.from_account_id == checking_id
+        assert transfer.to_account_id == savings_id
+        assert transfer.amount == Decimal("500.00")
+        assert transfer.currency == "TRY"
+        assert transfer.reason == "first-different-amount-transfer."
+        assert transfer.idempotency_key == key
+
+        transactions = db.session.scalars(
+            select(Transaction)
+            .where(Transaction.user_id == user.id)
+        ).all()
+
+        assert len(transactions) == 0
+
+
+
+# ----------------- Incomplete function ----------------------
+def test_two_requests_at_same_time_with_same_key(concurrent_app: Flask) -> None:
+    with concurrent_app.app_context():
+        engine = db.engine
+
+        proxima_centauri = User(
+            username="TestUser",
+            email="TestUser@test.com",
+            password_hash="TestUser_pass-hash",
+            home_currency="TRY",
+            location="4.25LY-southern_constellation_of_Centaurus-proxima_centauri",
+        )
+
+        db.session.add(proxima_centauri)
+        db.session.commit()
+
+        proxima_centauri_id = proxima_centauri.id
+
+        checking = create_account(
+            user_id=proxima_centauri_id,
+            account_type="checking",
+            currency="TRY",
+            opening_balance=Decimal("5000.00"),
+        )
+
+        savings = create_account(
+            user_id=proxima_centauri_id,
+            account_type="savings",
+            currency="TRY",
+            opening_balance=Decimal("0.00"),
+        )
+
+        checking_id = checking.id
+        savings_id = savings.id
+        key: str = "two-request-at-same-time-with-same-key"
+
+        barrier = Barrier(2)
+        worker_state = local()
+        workers_at_debit: set[str] = set()
+
+        def before_cursor_execute(conn, cursor, statement, parameters, context, executemany) -> None:
+            if not getattr(worker_state, "is_worker", False):
+                return
+
+            if (
+                    not getattr(worker_state, "debit_seen", False)
+                    and statement.lstrip().upper().startswith("UPDATE")
+            ):
+                worker_state.debit_seen = True
+                workers_at_debit.add(worker_state.name)
+                barrier.wait(timeout=5)
+
+        event.listen(engine, "before_cursor_execute", before_cursor_execute)
+
+        balances_read: dict[str, Decimal] = {}
+        results: dict[str, Decimal] = {}
+        errors: list[Exception] = []
+
+
+        def worker(name: str, amount: Decimal) -> None:
+            try:
+                with concurrent_app.app_context():
+                    account = db.session.get(Account, checking_id)
+                    if account is None:
+                        raise LookupError(f"Account not found")
+
+                    balances_read[name] = account.balance
+                    worker_state.is_worker = True
+                    worker_state.name = name
+
+                    transfer_money(
+                        user_id=proxima_centauri_id,
+                        from_account_id=checking_id,
+                        to_account_id=savings_id,
+                        idempotency_key=key,
+                        amount=amount,
+                    )
+                    results[name] = amount
+
+            except Exception as exc:
+                errors.append(exc)
+
+
+        thread_a = Thread(target=worker, args=("Thread_A", Decimal("500.00")))
+        thread_b = Thread(target=worker, args=("Thread_B", Decimal("500.00")))
+
+
+        try:
+            thread_a.start()
+            thread_b.start()
+            thread_a.join(timeout=5)
+            thread_b.join(timeout=5)
+
+        finally:
+            event.remove(engine, "before_cursor_execute", before_cursor_execute)
+
+
+        assert workers_at_debit == {"Thread_A", "Thread_B"}
+        assert not thread_a.is_alive()
+        assert not thread_b.is_alive()
+
+        assert len(results) == 1
+        assert len(errors) == 0
 
 
