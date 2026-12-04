@@ -1,6 +1,8 @@
+import sqlite3
 from decimal import Decimal
 from app.models import Transfer, db, Account
 from sqlalchemy import select, update
+from sqlalchemy.exc import IntegrityError
 from app.services.accounts.account_service import (
     integer_validator, string_validator, decimal_validator, MAX_ACCOUNT_BALANCE,
 )
@@ -8,7 +10,7 @@ from app.services.accounts.account_service import (
 
 def transfer_money(user_id: int, from_account_id: int, to_account_id: int,
                    amount: Decimal, idempotency_key: str, reason: str | None = None) -> Transfer:
-    # Step 1: Validate identifiers & idempotency key.
+    # Step 1: Validate IDs and key.
     if not integer_validator(user_id):
         raise ValueError("Invalid user ID")
 
@@ -21,32 +23,28 @@ def transfer_money(user_id: int, from_account_id: int, to_account_id: int,
     if not is_valid_idempotency_key(idempotency_key):
         raise ValueError("Invalid idempotency key")
 
-    existing_transfer = find_transfer_by_key(user_id, idempotency_key)
-    normalized_reason = reason.strip() if reason is not None else None
-
-    if existing_transfer is not None:
-        if existing_transfer.from_account_id != from_account_id:
-            raise ValueError("Idempotency key conflicts with the existing transfer.")
-        if existing_transfer.to_account_id != to_account_id:
-            raise ValueError("Idempotency key conflicts with the existing transfer.")
-        if existing_transfer.amount != amount:
-            raise ValueError("Idempotency key conflicts with the existing transfer.")
-        if existing_transfer.reason != normalized_reason:
-            raise ValueError("Idempotency key conflicts with the existing transfer.")
-        return existing_transfer
-
-    # Step 2: Validate transfer amount.
+    # Step 2: Validate amount and reason.
     if not decimal_validator(amount) or amount <= 0:
         raise ValueError("Invalid transfer amount")
 
-    # Step 3: Validate optional reason.
-    if (reason is not None) and (not string_validator(reason, 200)):
+    if reason is not None and not string_validator(reason, 200):
         raise ValueError("Invalid reason")
 
-    # Step 4: Verify both Accounts and ownership.
+    # Step 3: Check the accounts are different.
     if from_account_id == to_account_id:
         raise ValueError("Account IDs cannot be the same")
 
+    # Step 4: Normalize the reason.
+    normalized_reason = reason.strip() if reason is not None else None
+
+    # Step 5: Look for an existing transfer with this user's key.
+    existing_transfer = find_transfer_by_key(user_id, idempotency_key)
+
+    if existing_transfer is not None:
+        ensure_transfer_matches_request(existing_transfer, from_account_id, to_account_id, amount, normalized_reason)
+        return existing_transfer
+
+    # Step 6: Verify accounts and ownership.
     from_account = get_owned_account(user_id, from_account_id)
     to_account = get_owned_account(user_id, to_account_id)
 
@@ -108,6 +106,15 @@ def transfer_money(user_id: int, from_account_id: int, to_account_id: int,
 
         # Persist all changes together.
         db.session.commit()
+
+
+
+    except IntegrityError as exc:
+        db.session.rollback()
+        # Inspect exc.orig to determine what caused the failure.
+        print("SQLAlchemy message:", exc)
+        print("Underlying DBAPI error:", exc.orig)
+        raise
 
     except Exception:
         db.session.rollback()
@@ -172,5 +179,29 @@ def find_transfer_by_key(user_id: int, idempotency_key: str) -> Transfer | None:
         Transfer.idempotency_key == idempotency_key,
     )
     return db.session.scalar(stmt)
+
+
+
+def ensure_transfer_matches_request(transfer: Transfer, from_account_id: int, to_account_id: int,
+                                    amount: Decimal, normalized_reason: str | None) -> None:
+    if transfer.from_account_id != from_account_id:
+        raise ValueError("Idempotency key conflicts with the existing transfer.")
+    if transfer.to_account_id != to_account_id:
+        raise ValueError("Idempotency key conflicts with the existing transfer.")
+    if transfer.amount != amount:
+        raise ValueError("Idempotency key conflicts with the existing transfer.")
+    if transfer.reason != normalized_reason:
+        raise ValueError("Idempotency key conflicts with the existing transfer.")
+
+
+
+def is_duplicate_idempotency_key_error(exc: IntegrityError) -> bool:
+    original = exc.orig
+
+    # Check that original is a sqlite3.IntegrityError.
+    # Check original.sqlite_errorcode is sqlite3.SQLITE_CONSTRAINT_UNIQUE.
+    # Check the message identifies transfers.user_id and
+    # transfers.idempotency_key.
+
 
 

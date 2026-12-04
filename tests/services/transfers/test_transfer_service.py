@@ -1583,7 +1583,7 @@ def test_two_requests_at_same_time_with_same_key(concurrent_app: Flask) -> None:
         event.listen(engine, "before_cursor_execute", before_cursor_execute)
 
         balances_read: dict[str, Decimal] = {}
-        results: dict[str, Decimal] = {}
+        results: dict[str, int] = {}
         errors: list[Exception] = []
 
 
@@ -1598,14 +1598,14 @@ def test_two_requests_at_same_time_with_same_key(concurrent_app: Flask) -> None:
                     worker_state.is_worker = True
                     worker_state.name = name
 
-                    transfer_money(
+                    transfer = transfer_money(
                         user_id=proxima_centauri_id,
                         from_account_id=checking_id,
                         to_account_id=savings_id,
                         idempotency_key=key,
                         amount=amount,
                     )
-                    results[name] = amount
+                    results[name] = transfer.id
 
             except Exception as exc:
                 errors.append(exc)
@@ -1618,8 +1618,8 @@ def test_two_requests_at_same_time_with_same_key(concurrent_app: Flask) -> None:
         try:
             thread_a.start()
             thread_b.start()
-            thread_a.join(timeout=5)
-            thread_b.join(timeout=5)
+            thread_a.join(timeout=10)
+            thread_b.join(timeout=10)
 
         finally:
             event.remove(engine, "before_cursor_execute", before_cursor_execute)
@@ -1629,7 +1629,32 @@ def test_two_requests_at_same_time_with_same_key(concurrent_app: Flask) -> None:
         assert not thread_a.is_alive()
         assert not thread_b.is_alive()
 
-        assert len(results) == 1
-        assert len(errors) == 0
+        assert not errors, f"Worker errors: {errors}"
+        assert len(results) == 2
+        assert results["Thread_A"] == results["Thread_B"]
+
+        with concurrent_app.app_context():
+            saved_checking = db.session.get(Account, checking_id)
+            saved_savings = db.session.get(Account, savings_id)
+
+            assert saved_checking is not None
+            assert saved_savings is not None
+
+            assert saved_checking.balance == Decimal("4500.00")
+            assert saved_savings.balance == Decimal("500.00")
+
+            transfers = db.session.scalars(
+                select(Transfer)
+                .where(Transfer.user_id == proxima_centauri_id)
+            ).all()
+
+            assert len(transfers) == 1
+
+            transfer = transfers[0]
+
+            assert transfer.amount == Decimal("500.00")
+            assert transfer.currency == "TRY"
+            assert transfer.idempotency_key == key
+            assert transfer.id == results["Thread_A"]
 
 
