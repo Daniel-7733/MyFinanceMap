@@ -1,7 +1,10 @@
 import sqlite3
 from decimal import Decimal
+
+from sqlalchemy.engine import cursor
+
 from app.models import Transfer, db, Account
-from sqlalchemy import select, update
+from sqlalchemy import select, update, true
 from sqlalchemy.exc import IntegrityError
 from app.services.accounts.account_service import (
     integer_validator, string_validator, decimal_validator, MAX_ACCOUNT_BALANCE,
@@ -198,10 +201,14 @@ def ensure_transfer_matches_request(transfer: Transfer, from_account_id: int, to
 def is_duplicate_idempotency_key_error(exc: IntegrityError) -> bool:
     original = exc.orig
 
-    # Check that original is a sqlite3.IntegrityError.
-    # Check original.sqlite_errorcode is sqlite3.SQLITE_CONSTRAINT_UNIQUE.
-    # Check the message identifies transfers.user_id and
-    # transfers.idempotency_key.
+    if not isinstance(original, sqlite3.IntegrityError):
+        return False
+
+    if getattr(original, "sqlite_errorcode", None) != sqlite3.SQLITE_CONSTRAINT_UNIQUE:
+        return False
+
+    # Check that this is the idempotency-key constraint.
+    return str(original) == "UNIQUE constraint failed: transfers.user_id, transfers.idempotency_key"
 
 
 
