@@ -6,7 +6,8 @@ from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session
 from app.models import User, Account, Transfer, Transaction, db
 from app.services.accounts.account_service import create_account
-from app.services.transfers.transfer_service import transfer_money, is_valid_idempotency_key
+from app.services.transfers.transfer_service import transfer_money, is_valid_idempotency_key, \
+    is_duplicate_idempotency_key_error
 from threading import Thread, Barrier, local
 
 
@@ -1656,5 +1657,165 @@ def test_two_requests_at_same_time_with_same_key(concurrent_app: Flask) -> None:
             assert transfer.currency == "TRY"
             assert transfer.idempotency_key == key
             assert transfer.id == results["Thread_A"]
+
+
+
+def test_recognizes_duplicate_idempotency_key_error(app: Flask, user: User) -> None:
+    with app.app_context():
+        checking = create_account(
+            user_id=user.id,
+            account_type="checking",
+            currency="TRY",
+            opening_balance=Decimal("5000.00"),
+        )
+
+        savings = create_account(
+            user_id=user.id,
+            account_type="savings",
+            currency="TRY",
+            opening_balance=Decimal("0.00"),
+        )
+
+        checking_id = checking.id
+        savings_id = savings.id
+        key: str = "Another-request-key"
+
+        saved_checking = db.session.get(Account, checking_id)
+        saved_savings = db.session.get(Account, savings_id)
+
+        assert saved_checking is not None
+        assert saved_savings is not None
+
+        transfer_money(
+            user_id=user.id,
+            from_account_id=checking_id,
+            to_account_id=savings_id,
+            idempotency_key=key,
+            amount=Decimal("500.00"),
+        )
+
+        duplicate = Transfer(
+            user_id=user.id,
+            from_account_id=checking_id,
+            to_account_id=savings_id,
+            amount=Decimal("500.00"),
+            currency="TRY",
+            idempotency_key=key,
+        )
+        db.session.add(duplicate)
+
+        with pytest.raises(IntegrityError) as exc_info:
+            db.session.flush()
+        db.session.rollback()
+
+        assert is_duplicate_idempotency_key_error(exc_info.value) is True
+
+        assert checking.balance == Decimal("4500.00")
+        assert savings.balance == Decimal("500.00")
+
+        transfers = db.session.scalars(
+            select(Transfer)
+            .where(Transfer.user_id == user.id)
+        ).all()
+
+        assert len(transfers) == 1
+
+        transfer = transfers[0]
+        assert transfer.amount == Decimal("500.00")
+        assert transfer.currency == "TRY"
+        assert transfer.idempotency_key == key
+
+
+
+def test_negative_amount_error_is_not_duplicate_key_error(app: Flask, user: User) -> None:
+    """In this case, I test CheckConstraint("amount > 0", name="ck_transfers_amount_positive")"""
+    with app.app_context():
+        checking = create_account(
+            user_id=user.id,
+            account_type="checking",
+            currency="CAD",
+            opening_balance=Decimal("1000.00"),
+        )
+
+        savings = create_account(
+            user_id=user.id,
+            account_type="savings",
+            currency="CAD",
+            opening_balance=Decimal("0.00"),
+        )
+
+        checking_id = checking.id
+        savings_id = savings.id
+        key: str = "Another-request-key-for-negative-amount"
+
+        saved_checking = db.session.get(Account, checking_id)
+        saved_savings = db.session.get(Account, savings_id)
+
+        assert saved_checking is not None
+        assert saved_savings is not None
+
+        invalid_transfer = Transfer(
+            user_id=user.id,
+            from_account_id=checking_id,
+            to_account_id=savings_id,
+            amount=Decimal("-500.00"),
+            currency="CAD",
+            idempotency_key=key,
+        )
+        db.session.add(invalid_transfer)
+
+        with pytest.raises(IntegrityError) as exc_info:
+            db.session.flush()
+        db.session.rollback()
+
+        assert is_duplicate_idempotency_key_error(exc_info.value) is False
+        assert "ck_transfers_amount_positive" in str(exc_info.value.orig)
+
+        assert checking.balance == Decimal("1000.00")
+        assert savings.balance == Decimal("0.00")
+
+        transfers = db.session.scalars(
+            select(Transfer)
+            .where(Transfer.user_id == user.id)
+        ).all()
+
+        assert len(transfers) == 0
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 

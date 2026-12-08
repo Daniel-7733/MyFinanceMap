@@ -114,10 +114,17 @@ def transfer_money(user_id: int, from_account_id: int, to_account_id: int,
 
     except IntegrityError as exc:
         db.session.rollback()
-        # Inspect exc.orig to determine what caused the failure.
-        print("SQLAlchemy message:", exc)
-        print("Underlying DBAPI error:", exc.orig)
-        raise
+
+        if not is_duplicate_idempotency_key_error(exc):
+            raise
+
+        existing_transfer = find_transfer_by_key(user_id, idempotency_key)
+        if existing_transfer is None:
+            raise
+
+        ensure_transfer_matches_request(existing_transfer, from_account_id, to_account_id, amount, normalized_reason)
+
+        return existing_transfer
 
     except Exception:
         db.session.rollback()
