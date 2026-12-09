@@ -75,6 +75,14 @@ def transfer_money(user_id: int, from_account_id: int, to_account_id: int,
         )
 
         if result.rowcount != 1:
+            db.session.rollback()
+
+            existing_transfer = find_transfer_by_key(user_id, idempotency_key)
+
+            if existing_transfer is not None:
+                ensure_transfer_matches_request(existing_transfer, from_account_id, to_account_id, amount, normalized_reason)
+                return existing_transfer
+
             raise ValueError("Insufficient funds.")
 
         # Credit the destination Account only if its balance

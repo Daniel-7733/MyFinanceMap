@@ -1529,7 +1529,6 @@ def test_same_key_with_different_amount_is_rejected(app: Flask, user: User) -> N
 
 
 
-# ----------------- Incomplete function ----------------------
 def test_two_requests_at_same_time_with_same_key(concurrent_app: Flask) -> None:
     with concurrent_app.app_context():
         engine = db.engine
@@ -1783,11 +1782,129 @@ def test_negative_amount_error_is_not_duplicate_key_error(app: Flask, user: User
 
 
 
+def test_concurrent_retry_when_first_transfer_uses_full_balance(concurrent_app: Flask) -> None:
+    with concurrent_app.app_context():
+        engine = db.engine
 
+        vega = User(
+            username="TestUser",
+            email="TestUser@test.com",
+            password_hash="TestUser_pass-hash",
+            home_currency="TRY",
+            location="25LY-northern-constellation-Lyra-vega",
+        )
 
+        db.session.add(vega)
+        db.session.commit()
 
+        vega_id = vega.id
 
+        checking = create_account(
+            user_id=vega_id,
+            account_type="checking",
+            currency="TRY",
+            opening_balance=Decimal("500.00"),
+        )
 
+        savings = create_account(
+            user_id=vega_id,
+            account_type="savings",
+            currency="TRY",
+            opening_balance=Decimal("0.00"),
+        )
+
+        checking_id = checking.id
+        savings_id = savings.id
+        key: str = "Race-request-2"
+
+        barrier = Barrier(2)
+        worker_state = local()
+        workers_at_debit: set[str] = set()
+
+        def before_cursor_execute(conn, cursor, statement, parameters, context, executemany) -> None:
+            if not getattr(worker_state, "is_worker", False):
+                return
+
+            if (
+                    not getattr(worker_state, "debit_seen", False)
+                    and statement.lstrip().upper().startswith("UPDATE")
+            ):
+                worker_state.debit_seen = True
+                workers_at_debit.add(worker_state.name)
+                barrier.wait(timeout=5)
+
+        event.listen(engine, "before_cursor_execute", before_cursor_execute)
+
+        balances_read: dict[str, Decimal] = {}
+        results: dict[str, int] = {}
+        errors: list[Exception] = []
+
+        def worker(name: str, amount: Decimal) -> None:
+            try:
+                with concurrent_app.app_context():
+                    account = db.session.get(Account, checking_id)
+                    if account is None:
+                        raise LookupError(f"Account not found")
+
+                    balances_read[name] = account.balance
+                    worker_state.is_worker = True
+                    worker_state.name = name
+
+                    transfer = transfer_money(
+                        user_id=vega_id,
+                        from_account_id=checking_id,
+                        to_account_id=savings_id,
+                        idempotency_key=key,
+                        amount=amount,
+                    )
+                    results[name] = transfer.id
+
+            except Exception as exc:
+                errors.append(exc)
+
+        thread_a = Thread(target=worker, args=("Thread_A", Decimal("500.00")))
+        thread_b = Thread(target=worker, args=("Thread_B", Decimal("500.00")))
+
+        try:
+            thread_a.start()
+            thread_b.start()
+            thread_a.join(timeout=10)
+            thread_b.join(timeout=10)
+
+        finally:
+            event.remove(engine, "before_cursor_execute", before_cursor_execute)
+
+        assert workers_at_debit == {"Thread_A", "Thread_B"}
+        assert not thread_a.is_alive()
+        assert not thread_b.is_alive()
+
+        assert not errors, f"Worker errors: {errors}"
+        assert len(results) == 2
+        assert results["Thread_A"] == results["Thread_B"]
+
+        with concurrent_app.app_context():
+            saved_checking = db.session.get(Account, checking_id)
+            saved_savings = db.session.get(Account, savings_id)
+
+            assert saved_checking is not None
+            assert saved_savings is not None
+
+            assert saved_checking.balance == Decimal("0.00")
+            assert saved_savings.balance == Decimal("500.00")
+
+            transfers = db.session.scalars(
+                select(Transfer)
+                .where(Transfer.user_id == vega_id)
+            ).all()
+
+            assert len(transfers) == 1
+
+            transfer = transfers[0]
+
+            assert transfer.amount == Decimal("500.00")
+            assert transfer.currency == "TRY"
+            assert transfer.idempotency_key == key
+            assert transfer.id == results["Thread_A"]
 
 
 
