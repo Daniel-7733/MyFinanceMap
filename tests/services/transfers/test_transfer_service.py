@@ -2158,13 +2158,161 @@ def test_two_concurrent_transfers_with_different_keys(concurrent_app: Flask) -> 
 
 
 
+def test_same_key_with_different_reason_is_rejected(concurrent_app: Flask):
+    with concurrent_app.app_context():
+        betelgeuse = User(
+            username="betelgeuse",
+            email="betelgeuse@test.com",
+            password_hash="betelgeuse_pass-hash",
+            home_currency="TRY",
+            location="725LY-constellation-Orion-betelgeuse",
+        )
+
+        db.session.add(betelgeuse)
+        db.session.commit()
+
+        betelgeuse_id = betelgeuse.id
+
+        checking = create_account(
+            user_id=betelgeuse_id,
+            account_type="checking",
+            currency="TRY",
+            opening_balance=Decimal("5000.00"),
+        )
+
+        savings = create_account(
+            user_id=betelgeuse_id,
+            account_type="savings",
+            currency="TRY",
+            opening_balance=Decimal("0.00"),
+        )
+
+        checking_id = checking.id
+        savings_id = savings.id
+        key = "SameKeyForTwoRequest"
+
+
+        transfer_money(
+            user_id=betelgeuse_id,
+            from_account_id=checking_id,
+            to_account_id=savings_id,
+            idempotency_key=key,
+            amount=Decimal("500.00"),
+            reason="Holiday savings"
+        )
+
+        with pytest.raises(ValueError, match="Idempotency key conflicts with the existing transfer"):
+            transfer_money(
+                user_id=betelgeuse_id,
+                from_account_id=checking_id,
+                to_account_id=savings_id,
+                idempotency_key=key,
+                amount=Decimal("500.00"),
+                reason="Emergency savings",
+            )
+        db.session.expire_all()
+
+        saved_checking = db.session.get(Account, checking_id)
+        saved_savings = db.session.get(Account, savings_id)
+
+        assert saved_checking is not None
+        assert saved_savings is not None
+
+
+        transfers = db.session.scalars(
+            select(Transfer).where(Transfer.user_id == betelgeuse_id)
+        ).all()
+
+        assert len(transfers) == 1
+        transfer = transfers[0]
+
+        assert saved_checking.balance == Decimal("4500.00")
+        assert saved_savings.balance == Decimal("500.00")
+        assert transfer.from_account_id == checking_id
+        assert transfer.to_account_id == savings_id
+        assert transfer.amount == Decimal("500.00")
+        assert transfer.idempotency_key == key
+        assert transfer.reason == "Holiday savings"
 
 
 
+def test_retry_accepts_matching_reason_after_stripping_spaces(concurrent_app: Flask):
+    with concurrent_app.app_context():
+        antares = User(
+            username="antares",
+            email="antares@test.com",
+            password_hash="antares_pass-hash",
+            home_currency="TRY",
+            location="550LY-constellation-Scorpius-antares",
+        )
+
+        db.session.add(antares)
+        db.session.commit()
+
+        antares_id = antares.id
+
+        checking = create_account(
+            user_id=antares_id,
+            account_type="checking",
+            currency="TRY",
+            opening_balance=Decimal("5000.00"),
+        )
+
+        savings = create_account(
+            user_id=antares_id,
+            account_type="savings",
+            currency="TRY",
+            opening_balance=Decimal("0.00"),
+        )
+
+        checking_id = checking.id
+        savings_id = savings.id
+        key = "KeyFor-Spaces"
+
+        first_transfer = transfer_money(
+            user_id=antares_id,
+            from_account_id=checking_id,
+            to_account_id=savings_id,
+            idempotency_key=key,
+            amount=Decimal("500.00"),
+            reason="  Holiday savings  ",
+        )
+
+        retry_transfer = transfer_money(
+            user_id=antares_id,
+            from_account_id=checking_id,
+            to_account_id=savings_id,
+            idempotency_key=key,
+            amount=Decimal("500.00"),
+            reason="Holiday savings",
+        )
+
+        assert first_transfer.id is not None
+        assert retry_transfer.id == first_transfer.id
+
+        db.session.expire_all()
+
+        saved_checking = db.session.get(Account, checking_id)
+        saved_savings = db.session.get(Account, savings_id)
+
+        assert saved_checking is not None
+        assert saved_savings is not None
 
 
+        transfers = db.session.scalars(
+            select(Transfer).where(Transfer.user_id == antares_id)
+        ).all()
 
+        assert len(transfers) == 1
+        transfer = transfers[0]
 
+        assert saved_checking.balance == Decimal("4500.00")
+        assert saved_savings.balance == Decimal("500.00")
+        assert transfer.from_account_id == checking_id
+        assert transfer.to_account_id == savings_id
+        assert transfer.amount == Decimal("500.00")
+        assert transfer.idempotency_key == key
+        assert transfer.reason == "Holiday savings"
 
 
 
