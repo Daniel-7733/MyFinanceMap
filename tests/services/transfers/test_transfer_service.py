@@ -2316,11 +2316,258 @@ def test_retry_accepts_matching_reason_after_stripping_spaces(concurrent_app: Fl
 
 
 
+def test_same_key_different_destination(concurrent_app: Flask):
+    with concurrent_app.app_context():
+        key = "same_key_different-destination"
+
+        betelgeuse = User(
+            username="betelgeuse",
+            email="betelgeuse@test.com",
+            password_hash="betelgeuse_pass-hash",
+            home_currency="TRY",
+            location="650LY-orion-constellation-betelgeuse",
+        )
+
+        db.session.add(betelgeuse)
+        db.session.commit()
+
+        betelgeuse_id = betelgeuse.id
+
+        # ---------- Account A ---------- #
+        checking_a = create_account(
+            user_id=betelgeuse_id,
+            account_type="checking",
+            currency="USD",
+            opening_balance=Decimal("5000.00"),
+        )
+
+        savings_a = create_account(
+            user_id=betelgeuse_id,
+            account_type="savings",
+            currency="USD",
+            opening_balance=Decimal("0.00"),
+        )
+
+
+        checking_a_id = checking_a.id
+        savings_a_id = savings_a.id
+
+
+        # ---------- Account B ---------- #
+        arcturus = User(
+            username="arcturus",
+            email="arcturus@test.com",
+            password_hash="arcturus_pass-hash",
+            home_currency="TRY",
+            location="36.7LY-constellation-Bootes-arcturus",
+        )
+
+        db.session.add(arcturus)
+        db.session.commit()
+        arcturus_id = arcturus.id
+
+        checking_b = create_account(
+            user_id=arcturus_id,
+            account_type="checking",
+            currency="USD",
+            opening_balance=Decimal("5000.00"),
+        )
+
+        savings_b = create_account(
+            user_id=arcturus_id,
+            account_type="savings",
+            currency="USD",
+            opening_balance=Decimal("0.00"),
+        )
+        checking_b_id = checking_b.id
+        savings_b_id = savings_b.id
+
+
+        # -------- Transfer -------- #
+        transfer_money(
+            user_id=betelgeuse_id,
+            from_account_id=checking_a_id,
+            to_account_id=savings_a_id,
+            idempotency_key=key,
+            amount=Decimal("500.00"),
+            reason="Save for car maintenance",
+        )
+
+        with pytest.raises(ValueError, match="Idempotency key conflicts with the existing transfer"):
+            transfer_money(
+                user_id=betelgeuse_id,             # Same user
+                from_account_id=checking_a_id,     # Same source
+                to_account_id=savings_b_id,        # Different destination
+                idempotency_key=key,               # Same key
+                amount=Decimal("500.00"),          # Same amount
+                reason="Save for car maintenance", # Same reason
+            )
+        db.session.expire_all()
+
+        # ------- Check if both new fresh account have their original amount ----------- #
+        assert checking_b.balance == Decimal("5000.00")
+        assert savings_b.balance == Decimal("0.00")
+
+
+        # ------- Check the successful account ----------- #
+        saved_checking = db.session.get(Account, checking_a_id)
+        saved_savings = db.session.get(Account, savings_a_id)
+
+        assert saved_checking is not None
+        assert saved_savings is not None
+
+
+        transfers = db.session.scalars(
+            select(Transfer).where(Transfer.user_id == betelgeuse_id)
+        ).all()
+
+        assert len(transfers) == 1
+        transfer = transfers[0]
+
+        assert saved_checking.balance == Decimal("4500.00")
+        assert saved_savings.balance == Decimal("500.00")
+        assert transfer.from_account_id == checking_a_id
+        assert transfer.to_account_id == savings_a_id
+        assert transfer.amount == Decimal("500.00")
+        assert transfer.idempotency_key == key
+        assert transfer.reason == "Save for car maintenance"
 
 
 
+def test_same_key_different_user_with_their_own_transfer(concurrent_app: Flask):
+    with concurrent_app.app_context():
+        key = "same_key_different-destination"
+
+        betelgeuse = User(
+            username="betelgeuse",
+            email="betelgeuse@test.com",
+            password_hash="betelgeuse_pass-hash",
+            home_currency="TRY",
+            location="650LY-orion-constellation-betelgeuse",
+        )
+
+        db.session.add(betelgeuse)
+        db.session.commit()
+
+        betelgeuse_id = betelgeuse.id
+
+        # ---------- Account A ---------- #
+        checking_a = create_account(
+            user_id=betelgeuse_id,
+            account_type="checking",
+            currency="USD",
+            opening_balance=Decimal("5000.00"),
+        )
+
+        savings_a = create_account(
+            user_id=betelgeuse_id,
+            account_type="savings",
+            currency="USD",
+            opening_balance=Decimal("0.00"),
+        )
 
 
+        checking_a_id = checking_a.id
+        savings_a_id = savings_a.id
+
+
+        # ---------- Account B ---------- #
+        arcturus = User(
+            username="arcturus",
+            email="arcturus@test.com",
+            password_hash="arcturus_pass-hash",
+            home_currency="TRY",
+            location="36.7LY-constellation-Bootes-arcturus",
+        )
+
+        db.session.add(arcturus)
+        db.session.commit()
+        arcturus_id = arcturus.id
+
+        checking_b = create_account(
+            user_id=arcturus_id,
+            account_type="checking",
+            currency="USD",
+            opening_balance=Decimal("5000.00"),
+        )
+
+        savings_b = create_account(
+            user_id=arcturus_id,
+            account_type="savings",
+            currency="USD",
+            opening_balance=Decimal("0.00"),
+        )
+        checking_b_id = checking_b.id
+        savings_b_id = savings_b.id
+
+
+        # -------- Transfer -------- #
+        transfer_a = transfer_money(
+            user_id=betelgeuse_id,
+            from_account_id=checking_a_id,
+            to_account_id=savings_a_id,
+            idempotency_key=key,
+            amount=Decimal("500.00"),
+            reason="Save for car maintenance",
+        )
+
+        transfer_b = transfer_money(
+            user_id=arcturus_id,
+            from_account_id=checking_b_id,
+            to_account_id=savings_b_id,
+            idempotency_key=key,
+            amount=Decimal("500.00"),
+            reason="Save for car maintenance",
+        )
+
+        assert transfer_a.id is not None
+        assert transfer_b.id is not None
+        assert transfer_a.id != transfer_b.id
+
+        db.session.expire_all()
+
+        # ------- Verify Balances ------- #
+        saved_checking_a = db.session.get(Account, checking_a_id)
+        saved_savings_a = db.session.get(Account, savings_a_id)
+        assert saved_checking_a is not None
+        assert saved_savings_a is not None
+        assert saved_checking_a.balance == Decimal("4500.00")
+        assert saved_savings_a.balance == Decimal("500.00")
+
+        saved_checking_b = db.session.get(Account, checking_b_id)
+        saved_savings_b = db.session.get(Account, savings_b_id)
+        assert saved_checking_b is not None
+        assert saved_savings_b is not None
+        assert saved_checking_b.balance == Decimal("4500.00")
+        assert saved_savings_b.balance == Decimal("500.00")
+
+        # ------- Verify Transfer Records ------- #
+        transfers = db.session.scalars(
+            select(Transfer).where(
+                Transfer.user_id.in_([betelgeuse_id, arcturus_id])
+            )
+        ).all()
+
+        assert len(transfers) == 2
+
+        transfers_by_user = {t.user_id: t for t in transfers}
+        assert set(transfers_by_user.keys()) == {betelgeuse_id, arcturus_id}
+
+        record_a = transfers_by_user[betelgeuse_id]
+        assert record_a.id == transfer_a.id
+        assert record_a.from_account_id == checking_a_id
+        assert record_a.to_account_id == savings_a_id
+        assert record_a.amount == Decimal("500.00")
+        assert record_a.idempotency_key == key
+        assert record_a.reason == "Save for car maintenance"
+
+        record_b = transfers_by_user[arcturus_id]
+        assert record_b.id == transfer_b.id
+        assert record_b.from_account_id == checking_b_id
+        assert record_b.to_account_id == savings_b_id
+        assert record_b.amount == Decimal("500.00")
+        assert record_b.idempotency_key == key
+        assert record_b.reason == "Save for car maintenance"
 
 
 
