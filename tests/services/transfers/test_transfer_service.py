@@ -469,7 +469,7 @@ def test_transfer_rolls_back_on_database_constraint_failure(app: Flask, user: Us
         event.listen(Transfer, "before_insert", force_invalid_amount)
 
         try:
-            with pytest.raises(IntegrityError):
+            with pytest.raises(IntegrityError, match="ck_transfers_amount_positive"):
                 transfer_money(
                     user_id=user.id,
                     from_account_id=checking_id,
