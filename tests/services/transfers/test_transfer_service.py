@@ -327,7 +327,7 @@ def test_transfer_allows_exact_maximum_destination_balance(app: Flask, user: Use
         db.session.expire_all()
 
         assert checking.balance == Decimal("0.01")
-        assert savings.balance == Decimal("9999999999.99")
+        assert savings.balance == Decimal("9_999_999_999.99")
 
 
         transfers = db.session.scalars(
@@ -2568,6 +2568,223 @@ def test_same_key_different_user_with_their_own_transfer(concurrent_app: Flask):
         assert record_b.amount == Decimal("500.00")
         assert record_b.idempotency_key == key
         assert record_b.reason == "Save for car maintenance"
+
+
+
+
+"""
+                                            Three important test
+                                            
+1. Destination reaches its maximum: two matching concurrent requests; one fills the destination, and the retry should resolve to the original transfer.
+2. Genuine destination overflow: a new request that would exceed the limit must still be rejected, with balances unchanged.
+3. Database lock or unexpected error: verify the service doesn’t report a transfer as successful when it cannot confirm one.
+
+"""
+
+def test_concurrent_retry_when_first_transfer_fills_destination(concurrent_app: Flask) -> None:
+    with concurrent_app.app_context():
+        engine = db.engine
+
+        vega = User(
+            username="TestUser",
+            email="TestUser@test.com",
+            password_hash="TestUser_pass-hash",
+            home_currency="TRY",
+            location="25LY-northern-constellation-Lyra-vega",
+        )
+
+        db.session.add(vega)
+        db.session.commit()
+
+        vega_id = vega.id
+
+        checking = create_account(
+            user_id=vega_id,
+            account_type="checking",
+            currency="TRY",
+            opening_balance=Decimal("5000.00"),
+        )
+
+        savings = create_account(
+            user_id=vega_id,
+            account_type="savings",
+            currency="TRY",
+            opening_balance=Decimal("9_999_999_499.99"),
+        )
+
+        checking_id = checking.id
+        savings_id = savings.id
+        key: str = "Race-request-2"
+
+        barrier = Barrier(2)
+        worker_state = local()
+        workers_at_debit: set[str] = set()
+
+        def before_cursor_execute(conn, cursor, statement, parameters, context, executemany) -> None:
+            if not getattr(worker_state, "is_worker", False):
+                return
+
+            if (
+                    not getattr(worker_state, "debit_seen", False)
+                    and statement.lstrip().upper().startswith("UPDATE")
+            ):
+                worker_state.debit_seen = True
+                workers_at_debit.add(worker_state.name)
+                barrier.wait(timeout=5)
+
+        event.listen(engine, "before_cursor_execute", before_cursor_execute)
+
+        balances_read: dict[str, Decimal] = {}
+        results: dict[str, int] = {}
+        errors: list[Exception] = []
+
+        def worker(name: str, amount: Decimal) -> None:
+            try:
+                with concurrent_app.app_context():
+                    account = db.session.get(Account, checking_id)
+                    if account is None:
+                        raise LookupError(f"Account not found")
+
+                    balances_read[name] = account.balance
+                    worker_state.is_worker = True
+                    worker_state.name = name
+
+                    transfer = transfer_money(
+                        user_id=vega_id,
+                        from_account_id=checking_id,
+                        to_account_id=savings_id,
+                        idempotency_key=key,
+                        amount=amount,
+                    )
+                    results[name] = transfer.id
+
+            except Exception as exc:
+                errors.append(exc)
+
+        thread_a = Thread(target=worker, args=("Thread_A", Decimal("500.00")))
+        thread_b = Thread(target=worker, args=("Thread_B", Decimal("500.00")))
+
+        try:
+            thread_a.start()
+            thread_b.start()
+            thread_a.join(timeout=10)
+            thread_b.join(timeout=10)
+
+        finally:
+            event.remove(engine, "before_cursor_execute", before_cursor_execute)
+
+        assert workers_at_debit == {"Thread_A", "Thread_B"}
+        assert not thread_a.is_alive()
+        assert not thread_b.is_alive()
+
+        assert not errors, f"Worker errors: {errors}"
+        assert len(results) == 2
+        assert results["Thread_A"] == results["Thread_B"]
+
+        with concurrent_app.app_context():
+            saved_checking = db.session.get(Account, checking_id)
+            saved_savings = db.session.get(Account, savings_id)
+
+            assert saved_checking is not None
+            assert saved_savings is not None
+
+            assert saved_checking.balance == Decimal("4500.00")
+            assert saved_savings.balance == Decimal("9_999_999_999.99")
+
+            transfers = db.session.scalars(
+                select(Transfer)
+                .where(Transfer.user_id == vega_id)
+            ).all()
+
+            assert len(transfers) == 1
+
+            transfer = transfers[0]
+
+            assert transfer.amount == Decimal("500.00")
+            assert transfer.currency == "TRY"
+            assert transfer.idempotency_key == key
+            assert transfer.id == results["Thread_A"]
+
+
+
+def test_locked_database_does_not_commit_transfer(concurrent_app: Flask) -> None:
+    with concurrent_app.app_context():
+        vega = User(
+            username="TestUser",
+            email="TestUser@test.com",
+            password_hash="TestUser_pass-hash",
+            home_currency="TRY",
+            location="25LY-northern-constellation-Lyra-vega",
+        )
+
+        db.session.add(vega)
+        db.session.commit()
+        vega_id = vega.id
+
+        checking = create_account(
+            user_id=vega_id,
+            account_type="checking",
+            currency="TRY",
+            opening_balance=Decimal("5000.00"),
+        )
+
+        savings = create_account(
+            user_id=vega_id,
+            account_type="savings",
+            currency="TRY",
+            opening_balance=Decimal("0.00"),
+        )
+
+        checking_id = checking.id
+        savings_id = savings.id
+        key: str = "OperationalError"
+
+        with db.engine.connect() as connection_a:
+            connection_a.exec_driver_sql("BEGIN IMMEDIATE")
+
+            try:
+                db.session.execute(text("PRAGMA busy_timeout = 100")) # 100 milliseconds of waiting
+                with pytest.raises(OperationalError, match="locked"):
+                    transfer_money(
+                        user_id=vega_id,
+                        from_account_id=checking_id,
+                        to_account_id=savings_id,
+                        idempotency_key=key,
+                        amount=Decimal("500.00"),
+                    )
+            finally:
+                connection_a.rollback()
+
+        db.session.remove()
+
+        saved_checking = db.session.get(Account, checking_id)
+        saved_savings = db.session.get(Account, savings_id)
+
+        assert saved_checking is not None
+        assert saved_savings is not None
+        assert saved_checking.balance == Decimal("5000.00")
+        assert saved_savings.balance == Decimal("0.00")
+
+        transfers = db.session.scalars(
+            select(Transfer).where(Transfer.user_id == vega_id)
+        ).all()
+
+        assert len(transfers) == 0
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 
 

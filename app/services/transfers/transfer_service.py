@@ -99,7 +99,22 @@ def transfer_money(user_id: int, from_account_id: int, to_account_id: int,
             )
         )
 
+        # ------------------------------------------------------------------------
+        # The important part is the order:
+        #   1. Roll back the debit from this unsuccessful attempt.
+        #   2. Look up the key again in case the other request committed.
+        #   3. If found, compare its details before returning it.
+        #   4. If not found, preserve the genuine destination-maximum error.
+        # ------------------------------------------------------------------------
         if second_result.rowcount != 1:
+            # Undo this attempt's debit before checking for an earlier transfer.
+            db.session.rollback()
+
+            existing_transfer = find_transfer_by_key(user_id, idempotency_key)
+            if existing_transfer is not None:
+                ensure_transfer_matches_request(existing_transfer, from_account_id, to_account_id, amount, normalized_reason)
+                return existing_transfer
+
             raise ValueError("Destination balance exceeds the maximum.")
 
         # Create the historical transfer record.
