@@ -9,7 +9,6 @@
 """
 from __future__ import annotations
 
-from typing import Any
 from datetime import datetime, date
 from decimal import Decimal
 from io import StringIO
@@ -18,11 +17,12 @@ import csv
 from flask import Blueprint, render_template, request, redirect, url_for, Response, flash
 from flask_login import login_required, current_user
 
+from sqlalchemy import select
 from sqlalchemy.orm import Query
 
 from .constants.categories import CATEGORY_GROUPS, BUCKET_LABELS
 from .constants.currencies import CURRENCIES
-from .models import Transaction, db
+from .models import Transaction, db, Account
 from .services.analytics.charts import monthly_income_expense_series, monthly_income_expense_date_series
 from .services.analytics.models import MonthlyTotalRow
 from .services.analytics.report import generate_financial_report
@@ -79,6 +79,16 @@ def home() -> str:
         currency=current_user.home_currency,
         user_name=current_user.username,
     )
+
+
+@main.route("/transfers/new", methods=["GET"])
+@login_required
+def new_transfer() -> str:
+    transfers = db.session.scalars(
+        select(Account).where(Account.user_id == current_user.id)
+    ).all()
+
+    return render_template("new_transfer.html", transfers=transfers)
 
 
 @main.route("/transactions-add", methods=["GET", "POST"])
