@@ -4,6 +4,8 @@
 
     <h3>Create your account</h3>
     <form method="POST" action="{{ url_for('auth.sign_in') }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+
         <label id="timezone">Timezone: {{ timezone }}</label> <br>
 
         <label for="email">Email</label>

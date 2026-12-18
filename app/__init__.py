@@ -37,6 +37,8 @@ from pathlib import Path
 from flask import Flask
 from flask_login import LoginManager
 from flask_migrate import Migrate
+from flask_wtf.csrf import CSRFProtect
+
 from sqlalchemy import event
 
 from config import DevConfig, ProdConfig, BaseConfig
@@ -45,6 +47,7 @@ from .models import db, User
 
 migrate = Migrate()
 login_manager = LoginManager()
+csrf = CSRFProtect()
 
 
 def create_app(config_override: BaseConfig | None = None,) -> Flask:
@@ -67,6 +70,7 @@ def create_app(config_override: BaseConfig | None = None,) -> Flask:
         app.config["SQLALCHEMY_DATABASE_URI"] = f"sqlite:///{db_path.as_posix()}"
 
     db.init_app(app)
+    csrf.init_app(app)
     migrate.init_app(app, db)
 
     # ✅ Flask-Login init

@@ -9,6 +9,8 @@
 
     {% if accounts %}
       <form method="POST">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+
         <!-- Source account -->
         <label for="from_account_id">From account</label>
         <select id="from_account_id" name="from_account_id" required>

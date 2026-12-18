@@ -6,6 +6,8 @@
 <section>
     <div>
         <form method="POST" action="{{ url_for('main.delete_transaction', id=id) }}">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+
             <label>Are you sure You want to delete your <strong>"{{ transaction.category }}"</strong> transaction?</label>
             <button type="submit">Delete</button>
             <a href="{{ url_for('main.show_transactions', id=transaction.id) }}">Back</a>

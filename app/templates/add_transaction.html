@@ -5,6 +5,8 @@
 <section>
   <div class="my-box">
     <form method="POST" action="{{ url_for('main.add_transaction') }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+
       <h1 class="title-cls" id="title-id">Add Transaction</h1>
 
       <!-- Amount + Currency -->

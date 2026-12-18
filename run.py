@@ -16,6 +16,11 @@ if __name__ == "__main__":
     app.run(port=5001)
 
 
+
+# THis line of code shows the version of the package:
+# python -m pip show pytest
+
+
 # ----------- For Ram calculation ------------- #
 # import os
 # import psutil
