@@ -238,7 +238,77 @@ def test_add_transaction_with_valid_csrf_token_saves_record(app: Flask) -> None:
 
 
 
+def test_add_transaction_without_csrf_token_saves_nothing(app: Flask) -> None:
+    email = "nobody@example.com"
+    password = "hash_password"
+    user_hash_password = hash_password(password)
+    user = User(
+            username="TestUser",
+            email=email,
+            password_hash=user_hash_password,
+            home_currency="USD",
+            location="North",
+        )
 
+    with app.app_context():
+        db.session.add(user)
+        db.session.commit()
+        user_id = user.id
+
+    client = app.test_client()
+
+    response = client.get("/auth/login")
+    assert response.status_code == 200
+
+    parser = CsrfTokenParser()
+    parser.feed(response.get_data(as_text=True))
+    assert parser.token
+
+    response = client.post(
+        "/auth/login",
+        data={
+            "csrf_token": parser.token,
+            "email": email,
+            "password": password,
+        },
+    )
+
+    assert response.status_code == 302
+
+    with client.session_transaction() as session:
+        assert session.get("_user_id") == str(user_id)
+
+
+    # ----------- Transaction part --------------- #
+    response_to_other_page = client.get("/transactions-add")
+    assert response_to_other_page.status_code == 200
+
+    parser = CsrfTokenParser()
+    parser.feed(response_to_other_page.get_data(as_text=True))
+    assert parser.token
+
+    response = client.post(
+        "/transactions-add",
+        data={
+            "txn_type": "income",
+            "amount": "500.00",
+            "currency_code": "USD",
+            "category": "salary",
+            "method": "cash",
+            "date_paid": "2026-01-15",
+            "period_month": "2026-01",
+            "note": "Test income",
+        },
+    )
+
+    assert response.status_code == 400
+
+    with app.app_context():
+        transactions = db.session.scalars(
+            select(Transaction).where(Transaction.user_id == user_id)
+        ).all()
+
+        assert len(transactions) == 0
 
 
 
