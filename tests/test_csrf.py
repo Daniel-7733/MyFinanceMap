@@ -1,7 +1,11 @@
+from decimal import Decimal
+
 from flask import Flask
 from html.parser import HTMLParser
 
-from app.models import User, db
+from sqlalchemy import select
+
+from app.models import User, db, Transaction
 from app.core.security import hash_password
 
 
@@ -151,7 +155,7 @@ def test_login_with_valid_credentials_and_csrf_token_succeeds(app: Flask) -> Non
 
 
 
-def test_add_transaction_form_contains_csrf_token(app: Flask) -> None:
+def test_add_transaction_with_valid_csrf_token_saves_record(app: Flask) -> None:
     email = "nobody@example.com"
     password = "hash_password"
     user_hash_password = hash_password(password)
@@ -199,6 +203,39 @@ def test_add_transaction_form_contains_csrf_token(app: Flask) -> None:
     parser = CsrfTokenParser()
     parser.feed(response_to_other_page.get_data(as_text=True))
     assert parser.token
+
+    response = client.post(
+        "/transactions-add",
+        data={
+            "csrf_token": parser.token,
+            "txn_type": "income",
+            "amount": "500.00",
+            "currency_code": "USD",
+            "category": "salary",
+            "method": "cash",
+            "date_paid": "2026-01-15",
+            "period_month": "2026-01",
+            "note": "Test income",
+        },
+    )
+
+    assert response.status_code == 302
+
+    with app.app_context():
+        transactions = db.session.scalars(
+            select(Transaction).where(Transaction.user_id == user_id)
+        ).all()
+
+        assert len(transactions) == 1
+
+        saved_transaction = transactions[0]
+
+        assert saved_transaction.txn_type == "income"
+        assert saved_transaction.amount == Decimal("500.00")
+        assert saved_transaction.currency == "USD"
+        assert saved_transaction.category == "salary"
+        assert saved_transaction.note == "Test income"
+
 
 
 
