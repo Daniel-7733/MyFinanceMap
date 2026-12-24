@@ -7,6 +7,7 @@ from sqlalchemy import select
 
 from app.models import User, db, Transaction
 from app.core.security import hash_password
+from app.services.accounts.account_service import create_account
 
 
 # ----------------------- Helper ----------------------- #
@@ -312,7 +313,82 @@ def test_add_transaction_without_csrf_token_saves_nothing(app: Flask) -> None:
 
 
 
+def test_transfer_form_displays_users_accounts(app: Flask) -> None:
+    email = "nobody@example.com"
+    password = "hash_password"
+    user_hash_password = hash_password(password)
+    user = User(
+        username="TestUser",
+        email=email,
+        password_hash=user_hash_password,
+        home_currency="USD",
+        location="North",
+    )
 
+    with app.app_context():
+        db.session.add(user)
+        db.session.commit()
+        user_id = user.id
+
+    with app.app_context():
+        checking = create_account(
+            user_id=user_id,
+            account_type="checking",
+            currency="CAD",
+            opening_balance=Decimal("0.00"),
+        )
+
+        savings = create_account(
+            user_id=user_id,
+            account_type="savings",
+            currency="CAD",
+            opening_balance=Decimal("0.00"),
+        )
+
+        checking_id = checking.id
+        savings_id = savings.id
+
+    # --------- CLIENT ---------
+
+    client = app.test_client()
+
+    response = client.get("/auth/login")
+    assert response.status_code == 200
+
+    parser = CsrfTokenParser()
+    parser.feed(response.get_data(as_text=True))
+    assert parser.token
+
+    response = client.post(
+        "/auth/login",
+        data={
+            "csrf_token": parser.token,
+            "email": email,
+            "password": password,
+        },
+    )
+
+    assert response.status_code == 302
+
+    with client.session_transaction() as session:
+        assert session.get("_user_id") == str(user_id)
+
+
+    # ----------- Transaction part --------------- #
+    response = client.get("/transfers/new")
+    assert response.status_code == 200
+
+    html = response.get_data(as_text=True)
+    parser = CsrfTokenParser()
+    parser.feed(html)
+    assert parser.token
+
+
+    assert 'name="from_account_id"' in html
+    assert 'name="to_account_id"' in html
+    assert f'value="{checking_id}"' in html
+    assert f'value="{savings_id}"' in html
+    assert "CAD" in html
 
 
 

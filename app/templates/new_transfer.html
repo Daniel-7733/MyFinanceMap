@@ -10,6 +10,7 @@
     {% if accounts %}
       <form method="POST">
         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <input type="hidden" name="idempotency_key" value="{{ idempotency_key }}">
 
         <!-- Source account -->
         <label for="from_account_id">From account</label>

@@ -22,6 +22,7 @@ from sqlalchemy.orm import Query
 
 from .constants.categories import CATEGORY_GROUPS, BUCKET_LABELS
 from .constants.currencies import CURRENCIES
+from .core.security import generate_random_string
 from .models import Transaction, db, Account
 from .services.analytics.charts import monthly_income_expense_series, monthly_income_expense_date_series
 from .services.analytics.models import MonthlyTotalRow
@@ -84,11 +85,17 @@ def home() -> str:
 @main.route("/transfers/new", methods=["GET"])
 @login_required
 def new_transfer() -> str:
-    transfers = db.session.scalars(
+    accounts = db.session.scalars(
         select(Account).where(Account.user_id == current_user.id)
     ).all()
 
-    return render_template("new_transfer.html", transfers=transfers)
+    idempotency_key = generate_random_string()
+
+    return render_template(
+        "new_transfer.html",
+        accounts=accounts,
+        idempotency_key=idempotency_key,
+    )
 
 
 @main.route("/transactions-add", methods=["GET", "POST"])
