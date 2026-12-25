@@ -8,6 +8,7 @@ from sqlalchemy import select
 from app.models import User, db, Transaction
 from app.core.security import hash_password
 from app.services.accounts.account_service import create_account
+from app.services.transfers.transfer_service import is_valid_idempotency_key
 
 
 # ----------------------- Helper ----------------------- #
@@ -313,31 +314,60 @@ def test_add_transaction_without_csrf_token_saves_nothing(app: Flask) -> None:
 
 
 
+class TransferFormParser(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__()
+        self.idempotency_key: str | None = None
+        self.current_select: str | None = None
+        self.options: dict[str, list[str]] = {
+            "from_account_id": [],
+            "to_account_id": [],
+        }
+
+    def handle_starttag(self, tag: str, attrs: list) -> None:
+        attributes = dict(attrs)
+
+        if tag == "input" and attributes.get("name") == "idempotency_key":
+            self.idempotency_key = attributes.get("value")
+
+        if tag == "select":
+            self.current_select = attributes.get("name")
+
+        if tag == "option" and self.current_select in self.options:
+            value = attributes.get("value")
+            if value:  # Skip the empty "Choose an account" option.
+                self.options[self.current_select].append(value)
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag == "select":
+            self.current_select = None
+
+
+
 def test_transfer_form_displays_users_accounts(app: Flask) -> None:
     email = "nobody@example.com"
     password = "hash_password"
-    user_hash_password = hash_password(password)
-    user = User(
-        username="TestUser",
-        email=email,
-        password_hash=user_hash_password,
-        home_currency="USD",
-        location="North",
-    )
 
     with app.app_context():
+        # Create the user who will sign in.
+        user = User(
+            username="TestUser",
+            email=email,
+            password_hash=hash_password(password),
+            home_currency="USD",
+            location="North",
+        )
         db.session.add(user)
         db.session.commit()
         user_id = user.id
 
-    with app.app_context():
+        # Create financial accounts for the signed-in user.
         checking = create_account(
             user_id=user_id,
             account_type="checking",
             currency="CAD",
             opening_balance=Decimal("0.00"),
         )
-
         savings = create_account(
             user_id=user_id,
             account_type="savings",
@@ -348,57 +378,75 @@ def test_transfer_form_displays_users_accounts(app: Flask) -> None:
         checking_id = checking.id
         savings_id = savings.id
 
-    # --------- CLIENT ---------
+        # Create another user and an account that must not appear.
+        other_user = User(
+            username="OtherUser",
+            email="other@example.com",
+            password_hash="test-hash",
+            home_currency="USD",
+            location="South",
+        )
+        db.session.add(other_user)
+        db.session.commit()
 
+        other_account = create_account(
+            user_id=other_user.id,
+            account_type="checking",
+            currency="CAD",
+            opening_balance=Decimal("0.00"),
+        )
+        other_account_id = other_account.id
+
+    # Load the login form and obtain its CSRF token.
     client = app.test_client()
 
     response = client.get("/auth/login")
     assert response.status_code == 200
 
-    parser = CsrfTokenParser()
-    parser.feed(response.get_data(as_text=True))
-    assert parser.token
+    csrf_parser = CsrfTokenParser()
+    csrf_parser.feed(response.get_data(as_text=True))
+    assert csrf_parser.token
 
+    # Log in as the first user.
     response = client.post(
         "/auth/login",
         data={
-            "csrf_token": parser.token,
+            "csrf_token": csrf_parser.token,
             "email": email,
             "password": password,
         },
     )
-
     assert response.status_code == 302
 
     with client.session_transaction() as session:
         assert session.get("_user_id") == str(user_id)
 
-
-    # ----------- Transaction part --------------- #
+    # Load the transfer form.
     response = client.get("/transfers/new")
     assert response.status_code == 200
 
     html = response.get_data(as_text=True)
-    parser = CsrfTokenParser()
-    parser.feed(html)
-    assert parser.token
 
+    # Check the form has a CSRF token.
+    csrf_parser = CsrfTokenParser()
+    csrf_parser.feed(html)
+    assert csrf_parser.token
 
-    assert 'name="from_account_id"' in html
-    assert 'name="to_account_id"' in html
-    assert f'value="{checking_id}"' in html
-    assert f'value="{savings_id}"' in html
-    assert "CAD" in html
+    # Inspect the idempotency key and account selectors.
+    form_parser = TransferFormParser()
+    form_parser.feed(html)
 
+    assert form_parser.idempotency_key
+    assert is_valid_idempotency_key(form_parser.idempotency_key)
 
+    expected_ids = {str(checking_id), str(savings_id)}
 
+    assert set(form_parser.options["from_account_id"]) == expected_ids
+    assert set(form_parser.options["to_account_id"]) == expected_ids
 
-
-
-
-
-
-
+    # The other user's account existed before the page was loaded.
+    assert str(other_account_id) not in form_parser.options["from_account_id"]
+    assert str(other_account_id) not in form_parser.options["to_account_id"]
 
 
 
